@@ -210,3 +210,114 @@ def test_writes_rejected_once_shutdown_begins(tmp_path):
             c.post(ch["id"], "too late")
         assert getattr(exc.value, "status", None) == 503
         assert c.read(ch["id"])["messages"] == []   # reads still work while draining
+
+
+def test_cli_restore_waits_for_the_old_instance(tmp_path):
+    """`msgboard restore` (used by embedding hosts and container startups) waits for the hand-over,
+    so it gets the old instance's final writes and never races its release."""
+    import argparse
+    import threading
+
+    from msgboard.cli import cmd_restore
+
+    data, bucket = tmp_path / "a", tmp_path / "bucket"
+    replica = DirStore(bucket)
+    token = init_board(data)
+    rep = Replicator(replica, data, interval=3600)
+    server = ThreadedServer(data, replicator=rep).start()
+    c = Client(server.url, token)
+    ch = c.create_channel("x")
+    c.post(ch["id"], "before")
+    rep.push_if_changed()
+
+    result = {}
+    args = argparse.Namespace(replica=str(bucket), data_dir=str(tmp_path / "b"))
+    waiter = threading.Thread(target=lambda: result.setdefault("rc", cmd_restore(args)))
+    waiter.start()
+    time.sleep(0.5)
+    assert waiter.is_alive()                # held until the old instance lets go
+    c.post(ch["id"], "during the overlap")
+    c.close()
+    server.stop()
+    waiter.join(timeout=15)
+    assert result["rc"] == 0
+    with ThreadedServer(tmp_path / "b") as s, Client(s.url, token) as c2:
+        assert [m["body"] for m in c2.read(ch["id"])["messages"]] == ["before", "during the overlap"]
+
+
+def test_fenced_writer_does_not_resume_over_a_newer_replica(tmp_path):
+    """A is fenced while B really saves. A restarting on its local database must not
+    push over B's snapshot: it stops (exit 3) and both copies are kept."""
+    import argparse
+
+    from msgboard.cli import cmd_serve
+    from msgboard.replicate import ReplicaDiverged, check_base
+
+    bucket = tmp_path / "bucket"
+    a_dir, b_dir = tmp_path / "a", tmp_path / "b"
+    token = init_board(a_dir)
+    rep_a = Replicator(DirStore(bucket), a_dir, interval=3600)
+    sa = ThreadedServer(a_dir, replicator=rep_a).start()
+    with Client(sa.url, token) as ca:
+        ca.create_channel("from-a")
+    rep_a.push_if_changed()
+    check_base(DirStore(bucket), a_dir)          # matches its own last push
+
+    # B takes the replica while A is still running, saves, and releases cleanly.
+    restore(DirStore(bucket), b_dir)
+    rep_b = Replicator(DirStore(bucket), b_dir, interval=3600)
+    sb = ThreadedServer(b_dir, replicator=rep_b).start()
+    with Client(sb.url, token) as cb:
+        cb.create_channel("from-b")
+    sb.stop()                                    # final push + release
+    sa.stop()                                    # A is fenced: no push
+
+    with pytest.raises(ReplicaDiverged):
+        check_base(DirStore(bucket), a_dir)
+    args = argparse.Namespace(data_dir=str(a_dir), replica=str(bucket), snapshot_interval=3600,
+                              host="127.0.0.1", port=0, log_level="warning")
+    assert cmd_serve(args) == 3                  # refuses to resume; nothing pushed
+
+    fresh = tmp_path / "fresh"
+    restore(DirStore(bucket), fresh)
+    with ThreadedServer(fresh) as s, Client(s.url, token) as c:
+        names = {ch["name"] for ch in c.list_channels()}
+    assert {"from-a", "from-b"} <= names         # B's newer snapshot is what a restore gets
+    assert (a_dir / "board.db").exists()         # and A's local copy is kept
+
+
+def test_crash_between_latest_and_record_is_not_a_divergence(tmp_path):
+    """A push moves LATEST and then records it. A crash in between must not read as
+    another writer: LATEST names this database's own pending snapshot."""
+    from msgboard.replicate import BASE, LATEST, check_base
+
+    bucket, data = tmp_path / "bucket", tmp_path / "a"
+    init_board(data)
+    rep = Replicator(DirStore(bucket), data, interval=3600)
+    with ThreadedServer(data, replicator=rep) as s:
+        rep.push_if_changed()
+        rec = json.loads((data / BASE).read_text())
+        latest = json.loads((bucket / LATEST).read_text())
+        # as if the process died right after moving LATEST
+        (data / BASE).write_text(json.dumps({"snapshot": "snapshots/older.db", "pending": latest["snapshot"]}))
+        check_base(DirStore(bucket), data)       # no error
+        assert rec["snapshot"] == latest["snapshot"]
+
+
+def test_writer_that_saves_before_our_lease_is_still_caught(tmp_path):
+    """The check in `serve` runs before the lease; a save in between is caught by the
+    second check once the lease is ours, and the lease is released again."""
+    from msgboard.replicate import LATEST, LEASE, ReplicaDiverged
+
+    bucket, data = tmp_path / "bucket", tmp_path / "a"
+    init_board(data)
+    rep = Replicator(DirStore(bucket), data, interval=3600)
+    with ThreadedServer(data, replicator=rep):
+        rep.push_if_changed()
+    latest = json.loads((bucket / LATEST).read_text())
+    latest["snapshot"] = latest["snapshot"].replace(".db", "-other.db")   # another writer saved
+    (bucket / LATEST).write_text(json.dumps(latest))
+    again = Replicator(DirStore(bucket), data, interval=3600)
+    with pytest.raises(ReplicaDiverged):
+        again.start(lambda: 0)
+    assert json.loads((bucket / LEASE).read_text())["released"] is True

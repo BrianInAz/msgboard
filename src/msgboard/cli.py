@@ -175,6 +175,8 @@ def _is_loopback(host: str) -> bool:
 def cmd_serve(args) -> int:
     from .server import AlreadyRunning, Board, NotInitialized
 
+    from .replicate import ReplicaDiverged
+
     data_dir = Path(args.data_dir).expanduser()
     _warn_fs(data_dir)
     replicator = None
@@ -182,6 +184,13 @@ def cmd_serve(args) -> int:
         from .replicate import Replicator, restore, store_from_url
 
         store = store_from_url(args.replica)
+        _wait_for_handover(store)
+        from .replicate import ReplicaDiverged, check_base
+        try:
+            check_base(store, data_dir)
+        except ReplicaDiverged as exc:
+            print(f"error: not resuming: {exc}", file=sys.stderr)
+            return 3  # hosts must not restart this automatically
         if not (data_dir / DB_NAME).exists():
             manifest = restore(store, data_dir)
             print(f"Restored {manifest['snapshot']} from replica." if manifest
@@ -192,6 +201,9 @@ def cmd_serve(args) -> int:
     except (NotInitialized, AlreadyRunning, dbmod.SchemaError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    except ReplicaDiverged as exc:
+        print(f"error: not resuming: {exc}", file=sys.stderr)
+        return 3
     if not _is_loopback(args.host):
         print(f"warning: listening on {args.host}. Tokens travel in plain HTTP; "
               "put HTTPS in front of this outside isolated local development.", file=sys.stderr)
@@ -231,10 +243,25 @@ def run_board(board, host: str, port: int, log_level: str = "info", app=None) ->
         print("Board stopped cleanly.", file=sys.stderr)
 
 
+def _wait_for_handover(store) -> None:
+    """Wait until a previous instance has pushed its final snapshot and released the replica.
+
+    A host that starts the next instance while the old one is stopping (for example
+    HF Spaces or an embedded sidecar) would otherwise restore before that final push, and the old
+    instance's release could overwrite the new one's lease, fencing it for its life.
+    """
+    from .replicate import wait_for_release
+
+    why = wait_for_release(store, stale_after=float(os.environ.get("MSGBOARD_LEASE_STALE_AFTER", "120")))
+    print(f"Replica handover: {why}.", file=sys.stderr)
+
+
 def cmd_restore(args) -> int:
     from .replicate import restore, store_from_url
 
-    manifest = restore(store_from_url(args.replica), Path(args.data_dir).expanduser())
+    store = store_from_url(args.replica)
+    _wait_for_handover(store)
+    manifest = restore(store, Path(args.data_dir).expanduser())
     if manifest is None:
         print("error: replica has no snapshot", file=sys.stderr)
         return 1

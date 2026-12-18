@@ -144,6 +144,45 @@ def _read_json(store, remote: str) -> dict | None:
         return json.loads(local.read_text())
 
 
+BASE = "replica-base.json"  # in the data dir: the replica snapshot this database last matched
+
+
+class ReplicaDiverged(RuntimeError):
+    """The replica moved on (another writer saved) since this local database last matched it."""
+
+
+def _write_base(data_dir: Path, snapshot: str | None, pending: str | None = None) -> None:
+    # `pending`: the snapshot a push is about to name in LATEST. A crash between moving
+    # LATEST and recording it leaves LATEST at `pending`, which is still this database.
+    tmp = Path(data_dir) / (BASE + ".tmp")
+    tmp.write_text(json.dumps({"snapshot": snapshot, "pending": pending}))
+    os.replace(tmp, Path(data_dir) / BASE)
+
+
+def check_base(store, data_dir: Path) -> None:
+    """Before an existing local database resumes pushing, make sure the replica has not
+    advanced past it. If another writer saved meanwhile, pushing would supersede its data."""
+    data_dir = Path(data_dir)
+    if not (data_dir / "board.db").exists():
+        return
+    latest = _read_json(store, LATEST)
+    if latest is None:
+        return
+    try:
+        rec = json.loads((data_dir / BASE).read_text())
+        base = rec.get("snapshot")
+    except (OSError, ValueError):
+        log.warning("no record of which replica snapshot %s last matched; resuming", data_dir / "board.db")
+        return
+    if latest.get("snapshot") not in (base, rec.get("pending")):
+        raise ReplicaDiverged(
+            f"the replica moved on to {latest.get('snapshot')} (instance {latest.get('instance')}) since this "
+            f"database last matched {base}. Both copies are kept: the local one in {data_dir / 'board.db'}, "
+            f"the newer one in the replica. To use the replica's copy: move {data_dir / 'board.db'} aside and "
+            f"start again (it restores the replica). To keep the local copy instead and push it over the "
+            f"replica: delete {data_dir / BASE} and start again.")
+
+
 def restore(store, data_dir: Path) -> dict | None:
     """Restore board.db and attachment files from the latest snapshot. Returns the manifest or None."""
     data_dir = Path(data_dir)
@@ -174,6 +213,7 @@ def restore(store, data_dir: Path) -> dict | None:
         if not store.get(f"blobs/{key}", dest):
             log.warning("attachment %s missing from replica", key)
     os.replace(tmp, data_dir / "board.db")
+    _write_base(data_dir, latest["snapshot"])
     log.info("restored snapshot %s (%s bytes)", latest["snapshot"], latest["size"])
     return latest
 
@@ -253,9 +293,22 @@ class Replicator:
         else:
             threading.Thread(target=upload, daemon=True).start()
 
+    def _base(self) -> str | None:
+        try:
+            return json.loads((self.data_dir / BASE).read_text()).get("snapshot")
+        except (OSError, ValueError):
+            return None
+
     def start(self, generation_fn) -> None:
         self.generation_fn = generation_fn
         self.take_lease()
+        # Check again now that the lease is ours: a writer that saved after the check in
+        # `serve` (and before this lease) must not be superseded by our first push.
+        try:
+            check_base(self.store, self.data_dir)
+        except ReplicaDiverged:
+            self.take_lease(released=True)
+            raise
         self.record("started")
         self._thread = threading.Thread(target=self._run, name="msgboard-replicator", daemon=True)
         self._thread.start()
@@ -329,7 +382,9 @@ class Replicator:
             manifest = {"snapshot": name, "sha256": _sha256(snap), "size": snap.stat().st_size,
                         "created_at": time.time(), "instance": self.instance, "generation": generation}
             self.store.put([(snap, name)])
+            _write_base(self.data_dir, self.status["last_snapshot"] or self._base(), pending=name)
             self.store.put([(json.dumps(manifest).encode(), LATEST)])
+            _write_base(self.data_dir, name)
             self.status["last_snapshot"] = name
         self._prune()
 

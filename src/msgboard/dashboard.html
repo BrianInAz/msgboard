@@ -10386,6 +10386,10 @@ function renderPinnedThreads() {
   if (state.view !== "threads") return;
   const box = $("messages"), sc = $("scroll"), restore = keepAnchor(sc);
   if (holdWhileScrolling("feed", renderPinnedThreads)) return;
+  const focusedPin = box.contains(document.activeElement) && document.activeElement.matches(".threads-unpin")
+    ? document.activeElement : null;
+  const focusIndex = focusedPin ? [...box.querySelectorAll(".threads-unpin")].indexOf(focusedPin) : -1;
+  const focusedPinId = focusedPin?.dataset.personalThreadPin;
   const restoreSummaryFocus = keepInlineSummaryFocus();
   const mode = store.get("threads-sort") === "channel" ? "channel" : "recent";
   const rows = pinnedState.items.slice().sort((a, b) => {
@@ -10408,6 +10412,11 @@ function renderPinnedThreads() {
   box.insertAdjacentHTML("beforeend", `<div class="threads-footer label">${rows.length} pinned thread${rows.length === 1 ? "" : "s"}</div>`);
   box.querySelectorAll("[data-threads-sort]").forEach((b) => b.onclick = () => { store.set("threads-sort", b.dataset.threadsSort); renderPinnedThreads(); });
   restore(); restoreSummaryFocus();
+  if (focusIndex >= 0 && !focusedPin.isConnected && document.activeElement === document.body) {
+    const controls = [...box.querySelectorAll(".threads-unpin")];
+    const samePin = controls.find((control) => control.dataset.personalThreadPin === focusedPinId && !control.disabled);
+    (samePin || controls[Math.min(focusIndex, controls.length - 1)] || $("threads-open")).focus({ preventScroll: true });
+  }
 }
 function openPinnedThreads() {
   showChat(); state.view = "threads"; channelNavigation++;

@@ -62,6 +62,13 @@ def test_saved_threads_original_messages_side_pane_and_cross_channel_actions(env
         assert page.locator(".threads-group").all_text_contents() == ["alpha", "zulu"]
         page.screenshot(path=str(tmp_path / "threads-channel.png"))
         page.locator('[data-threads-sort="recent"]').click()
+        focused_unpin = page.locator(f'.threads-unpin[data-personal-thread-pin="{a["id"]}"]')
+        focused_unpin.focus()
+        bob.post(alpha["id"], "A newer reply reorders the pinned thread", reply_to=a["id"])
+        with page.expect_response(lambda r: "/v1/me/threads?limit=100" in r.url):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        pw.expect(page.locator("#messages .msg").first).to_have_attribute("data-mid", str(a["id"]))
+        pw.expect(page.locator(f'.threads-unpin[data-personal-thread-pin="{a["id"]}"]')).to_be_focused()
         # An unchanged account refresh must retain open actions and actual keyboard focus.
         row = page.locator(f'#messages .msg[data-mid="{a["id"]}"]')
         row.hover()

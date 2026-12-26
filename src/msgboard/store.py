@@ -2497,7 +2497,10 @@ def read_edits(conn, p: Principal, channel_id: int, after_rev: int, limit: int) 
     _attach_mentions(conn, edits, p)
     _attach_reactions(conn, edits, p.id, p)
     _attach_pins(conn, edits, p)
-    cursor = rows[-1]["edit_rev"] if len(rows) == limit else channel["edit_rev"]   # a full page may have more
+    cursor = rows[-1]["edit_rev"] if rows else after_rev
+    if len(rows) < limit:   # a full page may have more; do not skip past it
+        # An edit may commit after the channel read but before the rows query.
+        cursor = max(cursor, channel["edit_rev"])
     return {"edits": edits, "edit_cursor": max(cursor, after_rev)}
 
 

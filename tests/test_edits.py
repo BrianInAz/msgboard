@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 import threading
+import time
+from contextlib import closing
+from sqlite3 import Connection, Row
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from msgboard import db, store
 from msgboard.client import BoardError
+
+if TYPE_CHECKING:
+    from tests.conftest import Env
 
 
 def test_edit_own_message(env):
@@ -58,6 +66,38 @@ def test_long_poll_wakes_on_edit(env):
     assert out["edit_cursor"] == 1
     again = http.get(url, params={"after": msg["seq"], "edits_after": 1}).json()
     assert again["edits"] == [] and again["edit_cursor"] == 1
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3])
+def test_edit_cursor_covers_edits_committed_during_read(
+    env: Env, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    channel = env.op.create_channel("general")
+    _, _, ana = env.human("ana")
+    _, _, bob = env.human("bob")
+    messages = [ana.post(channel["id"], f"draft {i}") for i in range(2)]
+    original_channel_for = store.channel_for
+
+    with closing(db.connect(env.data_dir / "board.db")) as conn:
+        principal = store.authenticate(conn, bob.token, time.time())
+        edited = False
+
+        def edit_after_channel_read(read_conn: Connection, *args: Any, **kwargs: Any) -> Row:
+            nonlocal edited
+            result = original_channel_for(read_conn, *args, **kwargs)
+            if read_conn is conn and not edited:
+                edited = True
+                for i, message in enumerate(messages):
+                    ana.edit(channel["id"], message["id"], f"final {i}")
+            return result
+
+        monkeypatch.setattr(store, "channel_for", edit_after_channel_read)
+        page = store.read_edits(conn, principal, channel["id"], 0, limit)
+        assert [m["body"] for m in page["edits"]] == [f"final {i}" for i in range(min(limit, 2))]
+        assert page["edit_cursor"] == min(limit, 2)
+        following = store.read_edits(conn, principal, channel["id"], page["edit_cursor"], limit)
+        assert [m["body"] for m in following["edits"]] == (["final 1"] if limit == 1 else [])
+        assert following["edit_cursor"] == 2
 
 
 def test_edits_keep_every_version(env):

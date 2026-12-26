@@ -277,10 +277,10 @@ def test_themes_restyle_the_board_and_follow_the_account(env):
         page.goto(env.url + "/#settings")
         page.route("**/v1/me/prefs", lambda route: route.fulfill(status=500, content_type="application/json",
                                                                  body='{"error": {"code": "internal", "message": "down"}}'))
+        page.once("dialog", lambda dialog: dialog.accept())
         with page.expect_event("dialog") as failed:
             page.locator('#theme-picks [data-theme-pick="terminal"]').click()
         assert failed.value.message.startswith("Could not save the theme")
-        failed.value.accept()
         pw.expect(html).to_have_attribute("data-theme", "messenger")
         pw.expect(page.locator('#theme-picks [data-theme-pick="messenger"]')).to_have_attribute("aria-checked", "true")
         assert page.evaluate("localStorage.getItem('msgboard:theme')") == "messenger"

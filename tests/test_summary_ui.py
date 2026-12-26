@@ -588,3 +588,66 @@ def test_zero_reply_root_summary_request_retry_and_live_availability(env):
         }}""")
         assert box_ok['toggleVisible'] and box_ok['btnVisible'] and box_ok['focusedToggle'], box_ok
         browser.close()
+
+
+def test_open_message_menu_survives_live_feed_redraw(env):
+    _, token, sam = env.human('sam')
+    cid = sam.create_channel('menu-redraw')['id']
+    root = sam.post(cid, 'Keep this menu open during a feed update.')
+    with pw.sync_playwright() as w:
+        browser = w.chromium.launch(executable_path=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'))
+        ctx = browser.new_context(viewport={'width': 1200, 'height': 840})
+        ctx.add_init_script("localStorage.setItem('msgboard:token', " + json.dumps(token) + ")")
+        page = ctx.new_page()
+        _serve_pinned_cdn(page)
+        page.goto(env.url + '/#menu-redraw')
+        message = page.locator(f'#messages .msg[data-mid="{root["id"]}"]')
+        message.hover()
+        more = message.locator('[data-more]')
+        more.click()
+        summary = message.locator(f'[data-summary-open="{root["id"]}"]')
+        pw.expect(summary).to_be_visible()
+        summary.focus()
+        new_message = sam.post(cid, 'A live update redraws the feed.')
+        pw.expect(page.locator(f'#messages .msg[data-mid="{new_message["id"]}"]')).to_be_visible(timeout=15000)
+        pw.expect(more).to_have_attribute('aria-expanded', 'true')
+        pw.expect(summary).to_be_visible()
+        pw.expect(summary).to_be_focused()
+        summary.click()
+        pw.expect(page.locator(f'[data-inline-summary="{root["id"]}"] .summary-expanded')).to_contain_text('No summary yet.')
+        browser.close()
+
+
+@pytest.mark.parametrize('view', ['thread', 'pinned'])
+def test_open_message_menu_survives_view_redraw(env, view):
+    _, token, sam = env.human('sam')
+    cid = sam.create_channel('menu-view-redraw')['id']
+    root = sam.post(cid, 'A message with an open actions menu.')
+    sam.post(cid, 'A reply.', reply_to=root['id'])
+    if view == 'pinned':
+        sam.pin_thread(cid, root['id'])
+    with pw.sync_playwright() as w:
+        browser = w.chromium.launch(executable_path=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'))
+        ctx = browser.new_context(viewport={'width': 1200, 'height': 840})
+        ctx.add_init_script("localStorage.setItem('msgboard:token', " + json.dumps(token) + ")")
+        page = ctx.new_page()
+        _serve_pinned_cdn(page)
+        page.goto(env.url + ('/#threads/' if view == 'pinned' else '/#menu-view-redraw'))
+        if view == 'thread':
+            page.locator(f'#messages .msg[data-mid="{root["id"]}"] [data-thread]').first.click()
+        container = page.locator('#panel-scroll' if view == 'thread' else '#messages')
+        message = container.locator(f'.msg[data-mid="{root["id"]}"]')
+        message.hover()
+        more = message.locator('[data-more]')
+        more.click()
+        action = message.locator('[data-copy-text]')
+        pw.expect(action).to_be_visible()
+        action.focus()
+        page.evaluate('renderThread(false, true)' if view == 'thread' else 'renderPinnedThreads()')
+        pw.expect(more).to_have_attribute('aria-expanded', 'true')
+        pw.expect(action).to_be_visible()
+        pw.expect(action).to_be_focused()
+        page.keyboard.press('Escape')
+        pw.expect(action).to_be_hidden()
+        pw.expect(more).to_be_focused()
+        browser.close()

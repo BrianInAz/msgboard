@@ -112,6 +112,31 @@ def launch_partitioned(p):
              enabled + ",ThirdPartyStoragePartitioning"])
 
 
+def wait_for_inactive_board(frame: pw.Frame, *, timeout: int = 30000) -> None:
+    # Hidden frames may stop animation callbacks even while message events are delivered.
+    frame.wait_for_function("!embedActive", polling=100, timeout=timeout)
+
+
+def test_hidden_board_wait_observes_state_without_animation_frames() -> None:
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
+        context = browser.new_context()
+        # Simulate a hidden frame whose animation callbacks are paused by the browser.
+        context.add_init_script("if (window.parent !== window) window.requestAnimationFrame = () => 1;")
+        page = context.new_page()
+        page.set_content('<iframe srcdoc="<script>window.embedActive = true</script>"></iframe>')
+        frame = page.frames[1]
+        assert frame.evaluate("embedActive") is True
+        page.evaluate("""() => {
+            const frame = document.querySelector('iframe');
+            frame.hidden = true;
+            setTimeout(() => { frame.contentWindow.embedActive = false; }, 200);
+        }""")
+        wait_for_inactive_board(frame, timeout=1500)
+        assert frame.evaluate("embedActive") is False
+        browser.close()
+
+
 @pytest.mark.parametrize("mode", ["existing", "fresh", "collision"])
 def test_hf_completion_returns_to_partitioned_hidden_frame(boards, mode):
     (host, host_api, bootstrap), (child_origin, child_api, child_owner) = boards
@@ -134,6 +159,14 @@ def test_hf_completion_returns_to_partitioned_hidden_frame(boards, mode):
 
         with pw.sync_playwright() as p, launch_partitioned(p) as browser:
             context = browser.new_context(ignore_https_errors=True)
+            # Record visibility messages only; authentication messages may contain credentials.
+            context.add_init_script("""(() => {
+                window.boardActivationStates = [];
+                addEventListener('message', event => {
+                    if (event.source === window.parent && event.data?.type === 'msgboard:active')
+                        window.boardActivationStates.push(!!event.data.active);
+                }, true);
+            })()""")
             context.add_init_script("if (location.origin === " + json.dumps(host) + ") localStorage.setItem('msgboard:token', " + json.dumps(host_owner.token) + ");")
             context.add_init_script("if (window.top === window) { window.boardMessages=[]; addEventListener('message', e=>window.boardMessages.push(e.data)); }")
             page = context.new_page()
@@ -165,7 +198,23 @@ def test_hf_completion_returns_to_partitioned_hidden_frame(boards, mode):
             assert page.evaluate("async capability => (await fetch('/login/embed/result', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({capability})})).status", before) == 410
             # Return to the host while sign-in is pending. Completing hidden must not mark read.
             page.locator('#board-tabs [data-board=""]').click()
-            child.wait_for_function("!embedActive")
+            try:
+                wait_for_inactive_board(child)
+            except pw.TimeoutError:
+                # Report only board-visibility state, never OAuth data or tokens.
+                try:
+                    host_state = page.evaluate("""origin => {
+                        const frame = boardFrames.get(origin);
+                        return {ownBoardActive: !activeBoard, tracked: !!frame,
+                                connected: !!frame?.isConnected, hidden: !!frame?.hidden,
+                                answered: boardHello.has(origin), visibility: document.visibilityState};
+                    }""", child_origin)
+                    child_state = child.evaluate("""() => ({active: embedActive,
+                        visibility: document.visibilityState, messages: window.boardActivationStates})""")
+                    print("Board visibility diagnostics:", {"host": host_state, "child": child_state})
+                except pw.Error as diagnostic_error:
+                    print("Board visibility diagnostics unavailable:", type(diagnostic_error).__name__)
+                raise
             popup.locator("#approve").click()
             if mode == "collision":
                 pw.expect(popup.locator("#join-name")).to_be_visible()

@@ -1,0 +1,59 @@
+# Codex Local environment for the msgboard checkout.
+version = 1
+name = "msgboard - macOS"
+
+[setup]
+script = '''
+set -euo pipefail
+echo "ERROR: this Codex environment has only been validated on macOS." >&2
+exit 1
+'''
+
+[setup.darwin]
+script = '''
+set -euo pipefail
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+command -v uv >/dev/null || { echo "ERROR: uv is required; see README.md." >&2; exit 1; }
+command -v python3 >/dev/null || { echo "ERROR: Python 3.11 or newer is required." >&2; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
+  echo "ERROR: python3 must be version 3.11 or newer." >&2
+  exit 1
+}
+uv --version
+python3 --version
+'''
+
+[[actions]]
+name = "Validate Git worktree"
+icon = "run"
+platform = "darwin"
+command = '''
+set -euo pipefail
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+git diff --check
+git status --short --branch
+'''
+
+[[actions]]
+name = "Run project tests"
+icon = "run"
+platform = "darwin"
+command = '''
+set -euo pipefail
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+if [[ -f .venv/bin/activate ]]; then
+  venv=.venv
+elif [[ -f venv/bin/activate ]]; then
+  venv=venv
+else
+  echo "ERROR: no project virtual environment found; see README.md Development setup." >&2
+  exit 1
+fi
+# The activation script is generated when the project environment is installed.
+# shellcheck disable=SC1091
+source "$venv/bin/activate"
+python -m pytest -q
+'''

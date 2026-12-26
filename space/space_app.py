@@ -63,7 +63,11 @@ def bootstrap(data_dir: Path, token: str) -> None:
 def system_snapshot() -> dict:
     usage = resource.getrusage(resource.RUSAGE_SELF)
     status = {}
-    for line in Path("/proc/self/status").read_text().splitlines():
+    try:
+        status_lines = Path("/proc/self/status").read_text().splitlines()
+    except FileNotFoundError:
+        status_lines = []
+    for line in status_lines:
         if line.startswith(("VmRSS:", "VmHWM:", "Threads:")):
             key, value = line.split(":", 1)
             status[key] = value.strip()
@@ -76,7 +80,8 @@ def system_snapshot() -> dict:
         "time": time.time(), "pid": os.getpid(), "python": sys.version.split()[0],
         "sqlite": sqlite3.sqlite_version, "cpu_count": os.cpu_count(),
         "cpu_seconds": usage.ru_utime + usage.ru_stime,
-        "max_rss_kib": usage.ru_maxrss, "process": status, "cgroup": cgroup,
+        "max_rss_kib": usage.ru_maxrss // 1024 if sys.platform == "darwin" else usage.ru_maxrss,
+        "process": status, "cgroup": cgroup,
         "dependencies": {name: importlib.metadata.version(name) for name in ("fastapi", "uvicorn", "httpx")},
     }
 

@@ -9,3 +9,7 @@ dist/
 *.db-wal
 *.db-shm
 *.token
+
+# Local Beads tracker and workspace gate
+/.beads/
+/.beads.gate.lock

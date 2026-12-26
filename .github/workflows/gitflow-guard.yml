@@ -1,0 +1,47 @@
+name: GitFlow Guard
+
+on:
+  pull_request_target:
+    branches: [develop, main]
+
+permissions: {}
+
+jobs:
+  validate-gitflow:
+    name: GitFlow Guard / Validate GitFlow rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate branch flow
+        shell: bash
+        env:
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          base_ref="${GITHUB_BASE_REF:-}"
+          head_ref="${GITHUB_HEAD_REF:-}"
+
+          if [[ "$base_ref" == "develop" ]]; then
+            if [[ "$head_ref" =~ ^(codex/|copilot/|cursor/|feature/|bugfix/|fix/|hotfix/|chore/|docs/|dependabot/) ]]; then
+              echo "Allowed PR into develop: $head_ref"
+              exit 0
+            fi
+            echo "ERROR: branch prefix is not allowed for a PR into develop: $head_ref" >&2
+            exit 1
+          fi
+
+          if [[ "$base_ref" == "main" ]]; then
+            if [[ -z "${HEAD_REPOSITORY:-}" || "$HEAD_REPOSITORY" != "${GITHUB_REPOSITORY:-}" ]]; then
+              echo "ERROR: PRs into main must originate in this repository." >&2
+              exit 1
+            fi
+            if [[ "$head_ref" == "develop" || "$head_ref" =~ ^hotfix/ ]]; then
+              echo "Allowed PR into main: $head_ref"
+              exit 0
+            fi
+            echo "ERROR: PRs into main must come from develop or hotfix/: $head_ref" >&2
+            exit 1
+          fi
+
+          echo "ERROR: unsupported or missing PR base branch: $base_ref" >&2
+          exit 1

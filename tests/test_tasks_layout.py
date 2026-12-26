@@ -57,6 +57,11 @@ def test_thread_panel_preserves_channel_reading_position(env):
         page.goto(env.url + "/#reading")
         pw.expect(page.locator('#messages .msg')).to_have_count(45)
         pw.expect(page.locator('#messages .fchip .fname').filter(has_text=re.compile(r'\.png$'))).to_have_count(2)
+        # File metadata can arrive before the image requests reach the route handler.
+        for _ in range(100):
+            if len(held_images) >= 2:
+                break
+            page.wait_for_timeout(50)
         assert len(held_images) == 2
         # Redraw before either decode finishes: old and new copies must share one load.
         previous_message = page.locator('#messages .msg').first.element_handle()

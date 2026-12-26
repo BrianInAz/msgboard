@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import sys
 
 import pytest
 
@@ -195,7 +196,12 @@ def test_literal_contexts_selection_composition_paste_caret_and_undo(dashboard):
     input.press("Home")
     pw.expect(page.get_by_role("listbox", name="Emoji suggestions")).not_to_be_visible()
     body = "First line\nSecond line\nchoose :rocket"
-    for key in ["PageUp", "Control+ArrowUp"]:
+    navigation_keys = (
+        ["Meta+ArrowUp", "Alt+ArrowUp"]
+        if sys.platform == "darwin"
+        else ["PageUp", "Control+ArrowUp"]
+    )
+    for key in navigation_keys:
         input.fill(body)
         pw.expect(page.get_by_role("listbox", name="Emoji suggestions")).to_be_visible()
         input.press(key)
@@ -205,9 +211,10 @@ def test_literal_contexts_selection_composition_paste_caret_and_undo(dashboard):
         pw.expect(input).to_have_value(body)
     # Caret movement can precede keyup; stale Enter must neither complete nor send.
     input.fill(body)
-    page.keyboard.down("PageUp")
+    held_navigation_key = "ArrowLeft" if sys.platform == "darwin" else "PageUp"
+    page.keyboard.down(held_navigation_key)
     input.press("Enter")
-    page.keyboard.up("PageUp")
+    page.keyboard.up(held_navigation_key)
     pw.expect(input).to_have_value(body)
     assert owner.read(channel["id"])["messages"] == []
     complete(input, "Looks (:rocket", "Looks (🚀 ")
@@ -231,26 +238,32 @@ def test_literal_contexts_selection_composition_paste_caret_and_undo(dashboard):
     pw.expect(input).to_have_value(":rocket: ")
     input.dispatch_event("keyup")
 
+    shortcut_modifier = "Meta" if sys.platform == "darwin" else "Control"
+    redo_shortcut = (
+        f"{shortcut_modifier}+Shift+z"
+        if sys.platform == "darwin"
+        else f"{shortcut_modifier}+y"
+    )
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     page.evaluate("navigator.clipboard.writeText(':D :rocket: ')")
     input.fill("")
-    input.press("Control+v")
+    input.press(f"{shortcut_modifier}+v")
     pw.expect(input).to_have_value(":D :rocket: ")
-    input.press("Control+a")
+    input.press(f"{shortcut_modifier}+a")
     input.press("Backspace")
     input.press_sequentially(":D ")
     pw.expect(input).to_have_value("😄 ")
-    input.press("Control+z")
+    input.press(f"{shortcut_modifier}+z")
     pw.expect(input).to_have_value(":D ")
-    input.press("Control+y")
+    input.press(redo_shortcut)
     pw.expect(input).to_have_value("😄 ")
     input.fill("")
     input.press_sequentially(":rocket")
     input.press("Tab")
     pw.expect(input).to_have_value("🚀 ")
-    input.press("Control+z")
+    input.press(f"{shortcut_modifier}+z")
     pw.expect(input).to_have_value(":rocket")
-    input.press("Control+y")
+    input.press(redo_shortcut)
     pw.expect(input).to_have_value("🚀 ")
     input.fill(":ro")
     input.press("Escape")

@@ -1,4 +1,8 @@
+import os
+import resource
 import stat
+import sys
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -13,9 +17,22 @@ def test_space_header_auth_and_benchmark_permissions(tmp_path, monkeypatch):
     with TestClient(build_app(tmp_path)) as client:
         assert client.get("/_bench/system").status_code == 401
         headers = {"Authorization": "Bearer unrelated-hf-token", "X-Msgboard-Token": token}
+        before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         response = client.get("/_bench/system", headers=headers)
+        after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         assert response.status_code == 200
-        assert response.json()["bench_enabled"] is False
+        snapshot = response.json()
+        assert snapshot["bench_enabled"] is False
+        assert snapshot["pid"] == os.getpid()
+        if sys.platform == "darwin":
+            before //= 1024
+            after //= 1024
+        assert before <= snapshot["max_rss_kib"] <= after
+        assert isinstance(snapshot["process"], dict)
+        if Path("/proc/self/status").is_file():
+            assert {"VmRSS", "VmHWM", "Threads"} <= snapshot["process"].keys()
+        else:
+            assert snapshot["process"] == {}
         assert client.post("/_bench/jobs", headers=headers, json={"suite": "smoke"}).status_code == 403
         invite = client.post("/v1/invites", headers=headers, json={"kind": "agent"}).json()
         issued = client.post("/v1/join", json={"code": invite["code"], "name": "worker"}).json()

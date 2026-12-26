@@ -8052,7 +8052,7 @@ function renderFeed(stickToBottom) {
   if ($("messages").children.length && holdWhileScrolling("feed", () => renderFeed(stickToBottom))) return;
   const sc = $("scroll"), restore = stickToBottom ? null : keepAnchor(sc);
   if (stickToBottom) clearJumpAnchor(sc);
-  const box = $("messages"), restoreSummaryFocus = keepInlineSummaryFocus(); box.innerHTML = "";
+  const box = $("messages"), restoreSummaryFocus = keepInlineSummaryFocus(), restoreMenu = keepMoreMenu(box); box.innerHTML = "";
   if (state.hasOlder) {
     box.insertAdjacentHTML("beforeend", `<div class="older label">${state.loadingOlder ? "Loading earlier messages…" : ""}</div>`);
   } else if (state.roots.length && state.current) {
@@ -8061,6 +8061,7 @@ function renderFeed(stickToBottom) {
   if (!state.roots.length) { box.insertAdjacentHTML("beforeend", `<div class="empty">No messages yet.${canPostHere() ? " Say hello." : ""}</div>`); return; }
   renderList(box, state.roots); restoreSummaryFocus();
   if (stickToBottom) { setScrollTopAuto(sc, sc.scrollHeight); newBelow(0); } else restore();
+  restoreMenu();
 }
 // "N new messages" while you are scrolled up; clicking it (or scrolling down) clears it
 let unseenBelow = 0;
@@ -10390,7 +10391,7 @@ function renderPinnedThreads() {
     ? document.activeElement : null;
   const focusIndex = focusedPin ? [...box.querySelectorAll(".threads-unpin")].indexOf(focusedPin) : -1;
   const focusedPinId = focusedPin?.dataset.personalThreadPin;
-  const restoreSummaryFocus = keepInlineSummaryFocus();
+  const restoreSummaryFocus = keepInlineSummaryFocus(), restoreMenu = keepMoreMenu(box);
   const mode = store.get("threads-sort") === "channel" ? "channel" : "recent";
   const rows = pinnedState.items.slice().sort((a, b) => {
     const byChannel = mode === "channel" ? (channelTitle(messageChannel(a) || a.channel).localeCompare(channelTitle(messageChannel(b) || b.channel), undefined, { sensitivity: "base" }) || a.channel_id - b.channel_id) : 0;
@@ -10411,7 +10412,7 @@ function renderPinnedThreads() {
   }
   box.insertAdjacentHTML("beforeend", `<div class="threads-footer label">${rows.length} pinned thread${rows.length === 1 ? "" : "s"}</div>`);
   box.querySelectorAll("[data-threads-sort]").forEach((b) => b.onclick = () => { store.set("threads-sort", b.dataset.threadsSort); renderPinnedThreads(); });
-  restore(); restoreSummaryFocus();
+  restore(); restoreSummaryFocus(); restoreMenu();
   if (focusIndex >= 0 && !focusedPin.isConnected && document.activeElement === document.body) {
     const controls = [...box.querySelectorAll(".threads-unpin")];
     const samePin = controls.find((control) => control.dataset.personalThreadPin === focusedPinId && !control.disabled);
@@ -10661,7 +10662,7 @@ function renderThread(stickToBottom, force = false) {
   const focusId = focused && document.activeElement.getAttribute(`data-${focused}`);
   const summaryFocus = box.contains(document.activeElement) && document.activeElement.dataset.summaryAction;
   const summaryToggleFocus = box.contains(document.activeElement) && document.activeElement.dataset.blockSummaryToggle;
-  const restore = stickToBottom ? null : keepThreadPosition(box);
+  const restore = stickToBottom ? null : keepThreadPosition(box), restoreMenu = keepMoreMenu(box);
   if (stickToBottom) clearJumpAnchor(box);
   box.innerHTML = "";
   if (root.spin_off_title) box.insertAdjacentHTML("beforeend", spinRow(root, `<strong>${esc(root.spin_off_title)}</strong>`, true));
@@ -10709,6 +10710,7 @@ function renderThread(stickToBottom, force = false) {
   if (focused) box.querySelector(`[data-${focused}="${focusId}"]`)?.focus({ preventScroll: true });
   if (summaryFocus) box.querySelector(`[data-summary-action="${CSS.escape(summaryFocus)}"]`)?.focus({ preventScroll: true });
   if (summaryToggleFocus) box.querySelector(`[data-block-summary-toggle="${CSS.escape(summaryToggleFocus)}"]`)?.focus({ preventScroll: true });
+  restoreMenu();
 }
 
 // Channel summaries load only when expanded. Collapsed rows cause no per-thread requests.
@@ -11370,6 +11372,22 @@ const docsOn = () => !state.me || !state.me.settings || state.me.settings.channe
 const DOC_ICON = `<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 2.5h6l3 3v10h-9z"/><path d="M10.5 2.5v3h3"/><path d="M6.8 9h4.4M6.8 11.5h4.4"/></svg>`;
 $("ch-doc").innerHTML = DOC_ICON;
 // ------------------------------------------------------------------ "⋯" menu of the less used message actions
+// Preserve the open message menu and keyboard focus when live updates rebuild a list.
+function keepMoreMenu(container) {
+  const wrap = container.querySelector(".more-wrap.open");
+  if (!wrap) return () => {};
+  const messageId = wrap.closest(".msg[data-mid]")?.dataset.mid;
+  const focused = wrap.contains(document.activeElement) ? document.activeElement : null;
+  const focusAttr = focused && [...focused.attributes].find((attr) => attr.name.startsWith("data-"))?.name;
+  return () => {
+    const message = [...container.querySelectorAll(".msg[data-mid]")].find((el) => el.dataset.mid === messageId);
+    const next = message?.querySelector(".more-wrap");
+    if (!next) return;
+    toggleMoreMenu(next, false);
+    if (focusAttr && !focused.isConnected && document.activeElement === document.body)
+      next.querySelector(`[${focusAttr}]`)?.focus({ preventScroll: true });
+  };
+}
 function closeMoreMenus(except) {
   for (const w of document.querySelectorAll(".more-wrap.open")) {
     if (w === except) continue;

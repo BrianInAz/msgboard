@@ -112,6 +112,31 @@ def launch_partitioned(p):
              enabled + ",ThirdPartyStoragePartitioning"])
 
 
+def wait_for_inactive_board(frame: pw.Frame, *, timeout: int = 30000) -> None:
+    # Hidden frames may stop animation callbacks even while message events are delivered.
+    frame.wait_for_function("!embedActive", polling=100, timeout=timeout)
+
+
+def test_hidden_board_wait_observes_state_without_animation_frames() -> None:
+    with pw.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"))
+        context = browser.new_context()
+        # Simulate a hidden frame whose animation callbacks are paused by the browser.
+        context.add_init_script("if (window.parent !== window) window.requestAnimationFrame = () => 1;")
+        page = context.new_page()
+        page.set_content('<iframe srcdoc="<script>window.embedActive = true</script>"></iframe>')
+        frame = page.frames[1]
+        assert frame.evaluate("embedActive") is True
+        page.evaluate("""() => {
+            const frame = document.querySelector('iframe');
+            frame.hidden = true;
+            setTimeout(() => { frame.contentWindow.embedActive = false; }, 200);
+        }""")
+        wait_for_inactive_board(frame, timeout=1500)
+        assert frame.evaluate("embedActive") is False
+        browser.close()
+
+
 @pytest.mark.parametrize("mode", ["existing", "fresh", "collision"])
 def test_hf_completion_returns_to_partitioned_hidden_frame(boards, mode):
     (host, host_api, bootstrap), (child_origin, child_api, child_owner) = boards
@@ -174,7 +199,7 @@ def test_hf_completion_returns_to_partitioned_hidden_frame(boards, mode):
             # Return to the host while sign-in is pending. Completing hidden must not mark read.
             page.locator('#board-tabs [data-board=""]').click()
             try:
-                child.wait_for_function("!embedActive")
+                wait_for_inactive_board(child)
             except pw.TimeoutError:
                 # Report only board-visibility state, never OAuth data or tokens.
                 try:
